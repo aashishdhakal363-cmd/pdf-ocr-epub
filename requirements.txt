@@ -1,0 +1,7 @@
+pymupdf
+pillow
+pytesseract
+ebooklib
+google-genai
+gdown
+requests

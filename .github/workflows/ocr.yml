@@ -1,0 +1,97 @@
+name: OCR to EPUB
+
+on:
+  workflow_dispatch:
+    inputs:
+      pdf_url:
+        description: "PDF link (Release / Drive) or path inside repo"
+        required: true
+      title:
+        description: "Book title"
+        default: "My Book"
+      chunk_pages:
+        description: "Pages per chunk"
+        default: "25"
+      engine:
+        description: "OCR engine"
+        type: choice
+        options: [gemini, tesseract]
+        default: gemini
+      lang:
+        description: "Tesseract language"
+        default: "nep+eng"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pymupdf gdown requests
+      - id: plan
+        env:
+          PDF_URL: ${{ inputs.pdf_url }}
+          CHUNK: ${{ inputs.chunk_pages }}
+        run: |
+          python src/download.py "$PDF_URL" book.pdf
+          python src/plan.py book.pdf "$CHUNK"
+
+  ocr:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-nep tesseract-ocr-eng
+          pip install -r requirements.txt
+      - name: Get PDF
+        env:
+          PDF_URL: ${{ inputs.pdf_url }}
+        run: python src/download.py "$PDF_URL" book.pdf
+      - name: OCR
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ENGINE: ${{ inputs.engine }}
+          LANGS: ${{ inputs.lang }}
+        run: |
+          python src/ocr_chunk.py book.pdf ${{ matrix.start }} ${{ matrix.end }} out/pages "$ENGINE" "$LANGS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages-${{ matrix.i }}
+          path: out/pages
+
+  build:
+    needs: ocr
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install ebooklib
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pages-*
+          merge-multiple: true
+          path: out/pages
+      - name: Build EPUB
+        env:
+          TITLE: ${{ inputs.title }}
+        run: python src/build_epub.py out/pages book.epub "$TITLE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: epub
+          path: book.epub
